@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import { daylight, noonHeight, overhead, sunlight, YEAR } from "./model.mjs";
+const near = (a, b, e, t) => assert.ok(Math.abs(a - b) <= e, `${t}: ${a} vs ${b}`);
+const june = YEAR / 4, dec = (YEAR * 3) / 4;
+near(overhead(june, 23.4), 23.4, 0.01, "June Sun is over the Tropic of Cancer");
+near(daylight(0, 51.5, 23.4), 12, 0.01, "equinox is 12 hours");
+near(daylight(june, 51.5, 23.4), 16.4, 0.2, "London in June, published 16.6 with refraction");
+near(daylight(dec, 51.5, 23.4), 7.6, 0.2, "London in December, published 7.8");
+assert.equal(daylight(june, 80, 23.4), 24);
+assert.equal(daylight(dec, 80, 23.4), 0);
+near(noonHeight(june, 51.5, 23.4), 61.9, 0.1, "London noon in June");
+near(daylight(june, 51.5, 0), 12, 1e-9, "no tilt, no seasons");
+near(sunlight(0, 0, 23.4), 1361 / Math.PI, 0.5, "equator at equinox is S0/π");
+assert.ok(sunlight(june, 90, 23.4) > sunlight(june, 0, 23.4), "the June pole outshines the equator");
+console.log("ok");

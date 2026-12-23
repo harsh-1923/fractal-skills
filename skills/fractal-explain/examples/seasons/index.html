@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why there are seasons</title>
+<link rel="stylesheet" href="explain.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/controls/OrbitControls.js": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js"
+} }
+</script>
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { model, daylight, sunlight, overhead, YEAR } from "./model.mjs";
+
+const rad = Math.PI / 180;
+const MONTHS = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb"];
+const LEN = [12, 30, 31, 30, 31, 31, 30, 31, 30, 31, 31, 28, 20]; // from the 20th of March
+const date = (d) => {
+  let n = Math.floor(d) % YEAR, i = 0;
+  while (n >= LEN[i]) n -= LEN[i++];
+  return `${i === 0 ? n + 20 : n + 1} ${MONTHS[i % 12]}`;
+};
+const north = (v) => (Math.round(v) === 0 ? "Equator" : `${Math.abs(Math.round(v))}° ${v > 0 ? "N" : "S"}`);
+const hours = (v) => `${v.toFixed(1)} h`;
+const QUARTERS = [0, YEAR / 4, YEAR / 2, (YEAR * 3) / 4];
+const quarter = (d) => ["Mar", "Jun", "Sep", "Dec", "Mar"][Math.round((d / YEAR) * 4)];
+
+const year = Explain.axes({ x: [0, YEAR], y: [0, 24], xTicks: [...QUARTERS, YEAR], fx: quarter, yTicks: [0, 6, 12, 18, 24], yLabel: "hours of daylight", pad: { l: 30, r: 18, b: 24 } });
+const world = Explain.axes({ x: [0, YEAR], y: [-90, 90], xTicks: [...QUARTERS, YEAR], fx: quarter, yTicks: [-90, -45, 0, 45, 90], fy: (v) => (v ? north(v) : "0°"), yLabel: "sunlight per day, by latitude", pad: { l: 48, r: 18, b: 24 } });
+const curve = Explain.memo((lat, tilt) => Array.from({ length: 74 }, (_, i) => [i * 5, daylight(i * 5, lat, tilt)]));
+const image = Explain.memo((tilt) => {
+  const c = Object.assign(document.createElement("canvas"), { width: 120, height: 90 });
+  const g = c.getContext("2d");
+  for (let i = 0; i < 120; i++) for (let j = 0; j < 90; j++) {
+    const q = sunlight((i / 119) * YEAR, 90 - (j / 89) * 180, tilt) / 560;
+    g.fillStyle = `oklch(${0.28 + 0.66 * q} ${0.07 + 0.09 * Math.sin(q * Math.PI)} ${265 + 185 * Math.min(1, q)})`;
+    g.fillRect(i, j, 1, 1);
+  }
+  return c;
+}, 12);
+
+const sphere = (r, color, detail = 48) => new THREE.Mesh(new THREE.SphereGeometry(r, detail, detail / 2), new THREE.MeshLambertMaterial({ color }));
+const loop = (pts, color, opacity = 1) => new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity }));
+const ring = (r, y = 0) => Array.from({ length: 128 }, (_, i) => new THREE.Vector3(r * Math.cos((i / 64) * Math.PI), y, r * Math.sin((i / 64) * Math.PI)));
+const UP = new THREE.Vector3(0, 1, 0);
+const axisOf = (tilt) => new THREE.Vector3(Math.sin(tilt * rad), Math.cos(tilt * rad), 0);
+
+Explain({
+  title: "Why there are seasons",
+  lede: "Summer isn’t when the Earth is closest to the Sun. It comes from a lean that never changes.",
+  shells: ["slides", "lesson", "panel"],
+  three: { THREE, OrbitControls },
+  colors: { sun: "oklch(0.8 0.16 80)", day: "oklch(0.64 0.15 65)", night: "oklch(0.42 0.08 265)", place: "oklch(0.55 0.2 20)", tilt: "oklch(0.5 0.13 160)", earth: "oklch(0.82 0.04 235)" },
+  params: {
+    day: { value: 0, min: 0, max: YEAR, step: 1, seconds: 14, cyclic: true, label: "Date", format: date },
+    tilt: { value: 23.4, min: 0, max: 45, step: 0.2, label: "Tilt", format: (v) => `${v.toFixed(1)}°`, color: "tilt" },
+    lat: { value: 52, min: -90, max: 90, step: 1, label: "Latitude", format: north, color: "place" },
+  },
+  model,
+  views: {
+    orbit: {
+      label: "The Earth going round the Sun",
+      describe: (s) => `${date(s.day)}, tilt ${s.tilt.toFixed(1)} degrees`,
+      camera: { position: [0, 4.6, 8.8], target: [0, -0.35, 0], fov: 34, aspect: 1.9 },
+      scene({ scene, c, label }) {
+        const R = 3.1;
+        scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+        const light = new THREE.PointLight(0xffffff, 30, 0, 1.6);
+        scene.add(light);
+        scene.add(new THREE.Mesh(new THREE.SphereGeometry(0.42, 48, 24), new THREE.MeshBasicMaterial({ color: c.hex("sun") })));
+        scene.add(loop(ring(R), c.hex("line")));
+        const at = (d) => new THREE.Vector3(-Math.sin((2 * Math.PI * d) / YEAR), 0, -Math.cos((2 * Math.PI * d) / YEAR)).multiplyScalar(R);
+        const globe = (r, opacity) => {
+          const g = new THREE.Group();
+          const ball = sphere(r, c.hex("earth"));
+          const stick = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.07, r * 0.07, r * 3.2), new THREE.MeshBasicMaterial({ color: c.hex("tilt") }));
+          Object.assign(ball.material, { transparent: opacity < 1, opacity });
+          Object.assign(stick.material, { transparent: opacity < 1, opacity });
+          g.add(ball, stick, loop(ring(r * 1.01), c.hex("mute"), opacity));
+          scene.add(g);
+          return g;
+        };
+        const ghosts = QUARTERS.map((d) => {
+          const g = globe(0.3, 0.35);
+          g.position.copy(at(d));
+          label(quarter(d), g.position.clone().add(new THREE.Vector3(0, -0.72, 0)), { color: "mute" });
+          return g;
+        });
+        const earth = globe(0.36, 1);
+        return ({ s }) => {
+          const q = new THREE.Quaternion().setFromUnitVectors(UP, axisOf(s.tilt));
+          for (const g of [...ghosts, earth]) g.quaternion.copy(q);
+          earth.position.copy(at(s.day));
+        };
+      },
+    },
+    globe: {
+      label: "The Earth with the Sun to the left, and one latitude marked with 24 beads",
+      describe: (s, m) => `${hours(m.daylight)} of daylight at ${north(s.lat)}`,
+      camera: { position: [0, 2.6, 5.4], target: [-0.25, 0, 0], fov: 30, aspect: 1.45 },
+      scene({ scene, c, label }) {
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        const sun = new THREE.DirectionalLight(0xffffff, 3);
+        sun.position.set(-5, 0, 0);
+        scene.add(sun);
+        const g = new THREE.Group();
+        const equator = loop(ring(1.004), c.hex("mute"));
+        const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 2.7), new THREE.MeshBasicMaterial({ color: c.hex("tilt") }));
+        g.add(sphere(1, c.hex("earth"), 64), equator, stick);
+        scene.add(g);
+        const beads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.042, 16, 12), new THREE.MeshBasicMaterial(), 24);
+        beads.frustumCulled = false;
+        // The beads round the back show faintly through the globe, so all 24 can be counted.
+        const behind = new THREE.InstancedMesh(beads.geometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.4, depthTest: false }), 24);
+        behind.frustumCulled = false;
+        behind.instanceMatrix = beads.instanceMatrix;
+        scene.add(behind, beads);
+        const [lit, dark] = [new THREE.Color(c.hex("day")), new THREE.Color(c.hex("night"))];
+        const rays = new THREE.Group();
+        for (const y of [-0.7, 0, 0.7]) rays.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1.95, y, 0), 0.5, c.hex("sun"), 0.14, 0.09));
+        scene.add(rays);
+        label("Sunlight", new THREE.Vector3(-1.65, 0.98, 0), { color: "day" });
+        const m4 = new THREE.Matrix4();
+        return ({ s }) => {
+          // Turn the whole scene with the date so that the Sun stays on the left.
+          const L = (2 * Math.PI * s.day) / YEAR;
+          const axis = new THREE.Vector3(-Math.sin(s.tilt * rad) * Math.sin(L), Math.cos(s.tilt * rad), Math.sin(s.tilt * rad) * Math.cos(L));
+          const q = new THREE.Quaternion().setFromUnitVectors(UP, axis);
+          g.quaternion.copy(q);
+          for (let i = 0; i < 24; i++) {
+            const a = ((i + 0.5) / 24) * 2 * Math.PI, p = new THREE.Vector3(Math.cos(s.lat * rad) * Math.cos(a), Math.sin(s.lat * rad), Math.cos(s.lat * rad) * Math.sin(a)).applyQuaternion(q);
+            beads.setMatrixAt(i, m4.makeTranslation(p.x * 1.02, p.y * 1.02, p.z * 1.02));
+            beads.setColorAt(i, p.x < 0 ? lit : dark);
+          }
+          behind.instanceColor = beads.instanceColor;
+          beads.instanceMatrix.needsUpdate = beads.instanceColor.needsUpdate = true;
+        };
+      },
+    },
+    year: {
+      label: "Hours of daylight through the year",
+      describe: (s, m) => `${hours(m.daylight)} on ${date(s.day)}`,
+      draw(d) {
+        const { s, m, c } = d, a = year(d);
+        for (const lat of [-60, -30, 0, 30, 60]) a.line(curve(lat, s.tilt), { color: c.mute, width: 1, alpha: 0.35 });
+        a.line(curve(s.lat, s.tilt), { color: c.place, width: 2.5 });
+        a.dot(s.day, m.daylight, { color: c.place });
+        a.tag(hours(m.daylight), s.day, m.daylight);
+      },
+      point: (d) => ({ day: year.at(d).x }),
+    },
+    world: {
+      label: "Sunlight for every latitude and every day",
+      describe: (s, m) => `${Math.round(m.sunlight)} watts per square metre at ${north(s.lat)} on ${date(s.day)}`,
+      draw(d) {
+        const { ctx, s, c } = d, a = world(d);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(image(s.tilt), a.l, a.t, a.iw, a.ih);
+        ctx.strokeStyle = c.bg;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(a.l, a.y(s.lat));
+        ctx.lineTo(a.r, a.y(s.lat));
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        a.dot(s.day, s.lat, { color: c.place, r: 6 });
+      },
+      point: (d) => ({ day: world.at(d).x, lat: world.at(d).y }),
+    },
+  },
+  readouts: {
+    daylight: { label: "Daylight", value: (s, m) => hours(m.daylight), color: "place" },
+    noon: { label: "Sun at noon", value: (s, m) => `${Math.round(m.noon)}° up` },
+    sunlight: { label: "Sunlight, day average", value: (s, m) => `${Math.round(m.sunlight)} W/m²` },
+  },
+  steps: [
+    {
+      title: "If the Earth stood upright",
+      line: "Every place would get the same day all year. There would be no seasons.",
+      text: `<p>The Earth goes round the Sun once a year. If its axis stood upright, each day of that trip would look like every other.</p><p>The Sun would always be over the equator, and every place would get 12 hours of light, every day.</p>`,
+      views: ["orbit"], controls: ["day"], set: { tilt: 0 }, play: "day",
+    },
+    {
+      title: "The axis leans, and keeps its direction",
+      line: "The lean always points the same way, so in June the north faces the Sun and in December it faces away.",
+      text: `<p>The real axis leans by {tilt}. As the Earth goes round, the lean keeps pointing the same way in space.</p><p>So the Earth doesn’t nod. In June the north happens to lean towards the Sun, and half a year later the same lean points away from it.</p>`,
+      views: ["orbit"], controls: ["day", "tilt"], set: { tilt: 23.4 }, play: "day",
+    },
+    {
+      title: "Counting the hours of daylight",
+      line: "24 beads, one for each hour. The ones on the bright side are daylight.",
+      text: `<p>Here the Sun is always on the left. The beads sit on one {place|latitude}, an hour apart, and the Earth’s spin carries that place past all of them in a day.</p><p>If the north leans towards the Sun, more than half of the beads are in the light. At {lat} that makes a long summer day.</p>`,
+      views: ["globe"], controls: ["day", "lat"], readouts: ["daylight"], set: { day: 91 },
+    },
+    {
+      title: "The whole year in one line",
+      line: "The further from the equator, the bigger the swing between summer and winter.",
+      text: `<p>Each day’s count becomes one point, and the year becomes a curve. The grey curves are other latitudes.</p><p>[[At the equator|lat=0]] the curve is flat. [[Past the polar circle|lat=70]] it hits the top and the bottom, so the Sun doesn’t set in June and doesn’t rise in December. [[South of the equator|lat=-35]] it turns over, and so do the seasons.</p>`,
+      views: ["globe", "year"], controls: ["day", "lat"], play: "day",
+    },
+    {
+      title: "Every place, every day",
+      line: "In June the North Pole gets more sunlight in a day than the equator does.",
+      text: `<p>Long days are only half of summer. The Sun also climbs higher, so its light is spread over less ground. The map puts both together, for every latitude and every day.</p><p>The brightest spots are [[the North Pole in June|day=91,lat=90]] and the South Pole in December, because their day lasts 24 hours.</p>`,
+      views: ["world", "globe"], controls: ["day", "lat"], readouts: ["daylight", "noon", "sunlight"], set: { day: 91 },
+    },
+    {
+      title: "Changing the lean",
+      line: "More lean means harsher seasons. No lean, no seasons.",
+      text: `<p>Everything on the map comes from one angle. [[With no tilt|tilt=0]] it becomes flat bands that never change. [[With twice the tilt|tilt=45]] the poles swing from the brightest place on Earth to total darkness.</p>`,
+      views: ["world", "orbit"], controls: ["tilt", "day", "lat"],
+    },
+  ],
+  panel: { views: ["globe", "orbit", "year", "world"], controls: ["day", "lat", "tilt"], readouts: ["daylight", "noon", "sunlight"], play: "day" },
+  assumptions: [
+    "The orbit is a circle. The real one brings the Earth 3% closer to the Sun in January, which changes sunlight by about 7%.",
+    "Daylight counts only when the Sun’s centre is above a flat horizon. Bending of light in the air adds a few minutes, more near the poles.",
+    "Sunlight is measured above the atmosphere, so there are no clouds, air or ice. The poles stay cold in summer mainly because ice reflects much of the light and melting uses up a lot of the rest.",
+    "Sizes and distances are not to scale.",
+  ],
+});
+</script>
+</body>
+</html>

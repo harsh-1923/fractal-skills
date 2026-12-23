@@ -1,0 +1,181 @@
+{
+ "voice": "caramel-2-male",
+ "tone": "upbeat, confident and lively video host, fast and expressive",
+ "pace": 190,
+ "pitch": 134,
+ "gap": 0.2,
+ "lines": [
+  {
+   "scene": 1,
+   "say": "Here’s a word. Bank.",
+   "after": 0.55
+  },
+  {
+   "say": "What did you picture? Maybe the side of a river. Maybe the place that keeps your money.",
+   "after": 0.55
+  },
+  {
+   "say": "All you had was one word. From that alone, you can’t know which bank it is.",
+   "after": 0.28
+  },
+  {
+   "say": "Now here’s the rest of the sentence.",
+   "after": 0.99
+  },
+  {
+   "say": "And now you know. You didn’t even have to try.",
+   "after": 0.33
+  },
+  {
+   "say": "The word itself didn’t change. What settled it was another word in the sentence.",
+   "after": 0.33
+  },
+  {
+   "say": "A language model has to do the same thing. The part that does it is called attention.",
+   "after": 1.32
+  },
+  {
+   "scene": 2,
+   "say": "A model can’t picture a river. It only has numbers. So let’s use its numbers as a place on a map.",
+   "after": 0.28
+  },
+  {
+   "say": "Going right means more to do with water. Going up means more to do with money.",
+   "after": 0.33
+  },
+  {
+   "say": "River goes far to the right. Cash goes near the top.",
+   "after": 0.33
+  },
+  {
+   "say": "So where would you put bank?",
+   "after": 1.1
+  },
+  {
+   "say": "Somewhere in between, because it could be either. On its own, that’s the best the model can do.",
+   "after": 0.44
+  },
+  {
+   "say": "So the job is to move this dot. In our sentence, bank should slide towards water.",
+   "after": 0.55
+  },
+  {
+   "scene": 3,
+   "say": "To move, bank needs help from the other words. The simplest way is to listen to all of them equally.",
+   "after": 0.28
+  },
+  {
+   "say": "But most of them have nothing to say about banks. They drown out river, and bank only moves a little.",
+   "after": 0.55
+  },
+  {
+   "say": "That isn’t how you read it. You picked out river, and skipped the rest.",
+   "after": 0.33
+  },
+  {
+   "say": "So bank needs a way to choose who to listen to.",
+   "after": 0.66
+  },
+  {
+   "scene": 4,
+   "say": "So let’s give bank a question. Which of you names a thing?",
+   "after": 0.55
+  },
+  {
+   "say": "And let’s give the other words a label that says what they are.",
+   "after": 0.66
+  },
+  {
+   "say": "Now bank checks its question against each label. Rose? That’s an action, so no. The words the and above? Just helpers, so no. But river? River is a thing. Yes!",
+   "after": 0.66
+  },
+  {
+   "say": "That’s the heart of it. The question has a name: it’s called the query. And each label is called a key.",
+   "after": 0.83
+  },
+  {
+   "say": "Nobody writes these by hand. The model learns them from a huge amount of text, and they’re rarely this easy to put into words.",
+   "after": 0.44
+  },
+  {
+   "scene": 5,
+   "say": "But a model can’t read a label. So the question becomes an arrow.",
+   "after": 0.33
+  },
+  {
+   "say": "And so does each label. Here is the one for river.",
+   "after": 0.33
+  },
+  {
+   "say": "They point almost the same way. That’s a match.",
+   "after": 0.55
+  },
+  {
+   "say": "Here’s rose. It points off to the side. And here’s the word the. It points further away still. No match.",
+   "after": 0.55
+  },
+  {
+   "say": "The better the match, the more attention that word gets.",
+   "after": 0.22
+  },
+  {
+   "say": "River gets eighty-four percent. Bank keeps thirteen for itself. The other four split what’s left.",
+   "after": 0.77
+  },
+  {
+   "scene": 6,
+   "say": "Now back to the map. Bank is in between, where we left it.",
+   "after": 0.33
+  },
+  {
+   "say": "Each word passes on some of what it means, in those shares. What it passes on is called its value.",
+   "after": 0.44
+  },
+  {
+   "say": "River means water, and it has nearly all the attention. So bank slides towards water.",
+   "after": 0.66
+  },
+  {
+   "say": "It’s still the same word. But now, its spot on the map means river bank.",
+   "after": 1.1
+  },
+  {
+   "scene": 7,
+   "say": "Let’s test it. Put bank back where it started, and change the sentence.",
+   "after": 0.66
+  },
+  {
+   "say": "And bank asks exactly the same question. Which of you names a thing?",
+   "after": 0.44
+  },
+  {
+   "say": "This time, the answer is cash.",
+   "after": 0.44
+  },
+  {
+   "say": "So bank goes up, towards money.",
+   "after": 0.83
+  },
+  {
+   "say": "Nobody told it that bank has two meanings. All we changed was the sentence.",
+   "after": 0.66
+  },
+  {
+   "scene": 8,
+   "say": "We only followed bank. But every word does this at the same moment, each with a question of its own.",
+   "after": 0.44
+  },
+  {
+   "say": "Then the model does it again, dozens of times over, and each time the words start from what they learned the time before.",
+   "after": 0.33
+  },
+  {
+   "say": "So that’s attention. Each word asks a question, finds the words that answer it, and takes on some of what they mean.",
+   "after": 0.66
+  },
+  {
+   "say": "And that’s how one word can be a river in one sentence, and money in the next.",
+   "after": 1.1
+  }
+ ]
+}

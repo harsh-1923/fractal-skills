@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How attention works</title>
+<link rel="stylesheet" href="explain.css">
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import { run, softmax, deg, rad, TEXTS, HEADS, LAST } from "./model.mjs";
+
+const pct = (v) => (v > 0 && v < 0.01 ? "<1%" : `${Math.round(v * 100)}%`);
+const score = (v) => v.toFixed(1).replace("-", "−");
+const nth = (v) => ["1st", "2nd", "3rd", "4th", "5th", "6th"][v];
+const NAMES = { topic: "Looks for the topic", prev: "Looks one word back" };
+const arrange = Explain.memo((text, head, word, turn, soft, see) => run({ text, head, word, turn, div: 2 ** soft, see }));
+/** Words that sit on the same spot share one label. */
+const grouped = (words, at) => {
+  const spots = new Map();
+  words.forEach((w, i) => {
+    const key = at[i].map((v) => v.toFixed(2)).join();
+    if (!spots.has(key)) spots.set(key, { at: at[i], ids: [], names: new Set() });
+    spots.get(key).ids.push(i);
+    spots.get(key).names.add(w.toLowerCase());
+  });
+  return [...spots.values()].map((g) => ({ ...g, name: [...g.names].join(", ") }));
+};
+const say = (ctx, c, text, x, y, color, align = "center") => {
+  Object.assign(ctx, { textAlign: align, fillStyle: color, strokeStyle: c.bg, lineWidth: 4, lineJoin: "round" });
+  ctx.strokeText(text, x, y);
+  ctx.fillText(text, x, y);
+};
+const arrow = (ctx, x0, y0, x1, y1, color, width) => {
+  const len = Math.hypot(x1 - x0, y1 - y0), a = Math.atan2(y1 - y0, x1 - x0), tip = Math.min(len, 5 + width * 2);
+  if (len < 1) return;
+  Object.assign(ctx, { strokeStyle: color, fillStyle: color, lineWidth: width, lineCap: "butt" });
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1 - Math.cos(a) * tip * 0.8, y1 - Math.sin(a) * tip * 0.8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  for (const d of [2.7, -2.7]) ctx.lineTo(x1 + Math.cos(a + d) * tip, y1 + Math.sin(a + d) * tip);
+  ctx.fill();
+};
+
+// Pointing needs the text widths too, and only drawing is handed a context.
+const pen = document.createElement("canvas").getContext("2d");
+const measure = (fs) => {
+  pen.font = `${fs}px ${getComputedStyle(document.querySelector(".x") ?? document.body).fontFamily}`;
+  return (t) => pen.measureText(t).width;
+};
+
+// ---- the sentence, with an arc to every word it reads ----------------------
+const lineUp = ({ w, fs, m }) => {
+  const one = measure(100), ems = m.words.map((t) => one(t) / 100), total = ems.reduce((a, b) => a + b) + 0.75 * 5;
+  const size = Math.min(fs * 2.1, (w - 16) / total);
+  let x = (w - total * size) / 2;
+  return { size, at: ems.map((e) => { const wide = e * size, mid = x + wide / 2; x += wide + size * 0.75; return { mid, wide }; }) };
+};
+const sentence = (d) => {
+  const { ctx, h, s, m, c, fs } = d, font = ctx.font, { at, size } = lineUp(d), on = s.on.arcs ?? 0;
+  const y = h / 2 + size * (0.35 + on * Math.min(1.6, h / size / 9)), top = y - size * 1.1, me = at[s.word], shares = m.shares[s.word];
+  if (on > 0) at.forEach((o, j) => {
+    if (j === s.word) {
+      ctx.fillStyle = c.alpha("share", on);
+      ctx.beginPath();
+      ctx.arc(me.mid, top, size * (0.1 + 0.4 * Math.sqrt(shares[j])), 0, 7);
+      ctx.fill();
+      return;
+    }
+    if (shares[j] < 0.004) return;
+    ctx.strokeStyle = c.alpha("share", on * (0.35 + 0.65 * shares[j]));
+    ctx.lineWidth = Math.max(1, shares[j] * size * 0.75);
+    ctx.beginPath();
+    const up = Math.min((top - 4) * 1.25, Math.abs(o.mid - me.mid) * 0.75 + size * 0.6);
+    ctx.moveTo(me.mid, top);
+    ctx.bezierCurveTo(me.mid, top - up, o.mid, top - up, o.mid, top);
+    ctx.stroke();
+  });
+  m.words.forEach((t, j) => {
+    const hidden = s.see === "past" && j > s.word;
+    ctx.font = font.replace(/[\d.]+px/, `${size}px`);
+    say(ctx, c, t, at[j].mid, y, hidden ? c.alpha("mute", 0.35) : j === s.word ? c.ask : c.ink);
+    ctx.font = font;
+    if (on < 0.5 && s.on.scores > 0.5) say(ctx, c, score(m.scores[s.word][j]), at[j].mid, y + fs * 1.6, c.key);
+    if (on > 0.5) say(ctx, c, hidden ? "–" : pct(shares[j]), at[j].mid, y + fs * 1.6, c.alpha(hidden ? "mute" : "share", hidden ? 0.5 : 1));
+  });
+  ctx.fillStyle = c.ask;
+  ctx.fillRect(me.mid - me.wide / 2, y + size * 0.22, me.wide, 2);
+};
+const lineLabel = { label: "The sentence, with the share each word gets from the one asking", describe: (s, m) => m.words.map((t, j) => `${t} ${pct(m.shares[s.word][j])}`).join(", "), draw: sentence };
+
+// ---- a grid of shares: every row is one word asking ------------------------
+const gridBox = (fs, words, w, h, n = 1, head = 0) => {
+  const left = Math.max(...words.map(measure(fs))) + 8, gap = n > 1 ? fs * 1.4 : 0;
+  const flat = Math.min((w - left - gap) / n / 6, (h - head - fs * 1.8) / 6), tilt = flat < left + 2;
+  const top = head + (tilt ? left * 0.8 + 6 : fs * 1.6), right = tilt ? fs * 1.6 : 0;
+  const size = Math.min((w - left - gap - right) / n / 6, (h - top - 4) / 6, 74);
+  const x = (w - (left + size * 6 * n + gap + right)) / 2 + left;
+  return { x, top: top + Math.max(0, (h - top - 4 - size * 6) / 2), size, tilt, gap, lift: left * 0.8 + 6 };
+};
+const grid = (d, m, x, top, size, tilt, { rows = true, strong = 1 } = {}) => {
+  const { ctx, s, c, fs } = d, mid = fs * 0.36;
+  m.shares.forEach((row, i) => {
+    const y = top + i * size;
+    if (rows) say(ctx, c, m.words[i], x - 8, y + size / 2 + mid, i === s.word ? c.ask : c.mute, "right");
+    row.forEach((v, j) => {
+      const hidden = s.see === "past" && j > i;
+      if (hidden) {
+        ctx.fillStyle = c.line;
+        ctx.fillRect(x + (j + 0.5) * size - 3, y + size / 2 - 1, 6, 2);
+        return;
+      }
+      ctx.fillStyle = c.alpha("share", 0.06 + 0.94 * v);
+      ctx.fillRect(x + j * size + 1, y + 1, size - 2, size - 2);
+      if (size > fs * 2.6) {
+        ctx.textAlign = "center";
+        ctx.fillStyle = v > 0.5 ? c.bg : c.ink;
+        ctx.fillText(pct(v), x + (j + 0.5) * size, y + size / 2 + mid);
+      }
+    });
+  });
+  m.words.forEach((t, j) => {
+    ctx.save();
+    ctx.translate(x + (j + 0.5) * size, top - 6);
+    if (tilt) ctx.rotate(-0.9);
+    ctx.textAlign = tilt ? "left" : "center";
+    ctx.fillStyle = c.mute;
+    ctx.fillText(t, 0, 0);
+    ctx.restore();
+  });
+  if (strong) {
+    ctx.strokeStyle = c.ask;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, top + s.word * size, size * 6, size);
+  }
+};
+const both = (d) => {
+  const { w, h, fs, m } = d;
+  return gridBox(fs, m.words, w, h, 2, fs * 1.7);
+};
+
+const soft = Explain.axes({ x: [-2, 4], y: [0, 1], xTicks: [-2, 0.5, 2, 4], fx: (v) => (v === 0.5 ? "√2" : `${2 ** v}`), yTicks: [0, 0.5, 1], fy: pct, xLabel: "scores divided by", yLabel: "share of attention", pad: { l: 40, r: 18 } });
+const curves = Explain.memo((text, head, word, turn, see) => {
+  const m = run({ text, head, word, turn, see });
+  return Array.from({ length: 97 }, (_, i) => { const x = -2 + i / 16; return [x, softmax(m.scores[word].map((v, j) => (see === "past" && j > word ? -Infinity : v / 2 ** x)))]; });
+});
+const map = Explain.axes({ x: [0, 1.65], y: [0, 1.65], xTicks: [], yTicks: [], xLabel: "more about water", yLabel: "more about money", pad: { l: 12, r: 14, b: 24, t: 26 } });
+
+Explain({
+  title: "How attention works",
+  lede: "A language model reads the word “bank” and has to work out which kind. Attention is how it asks the other words.",
+  colors: { ask: "oklch(0.55 0.21 350)", key: "oklch(0.5 0.16 255)", share: "oklch(0.52 0.13 155)", mean: "oklch(0.6 0.18 45)" },
+  params: {
+    text: { value: "river", label: "Sentence", options: [["river", "River"], ["cash", "Cash"]] },
+    word: { value: LAST, min: 0, max: 5, step: 1, label: "Word", format: nth, color: "ask" },
+    turn: { value: 0, min: -180, max: 180, step: 1, label: "Query", format: (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(Math.round(v))}°`, color: "ask" },
+    soft: { value: 0.5, min: -2, max: 4, step: 0.1, label: "Divide by", format: (v) => (2 ** v).toFixed(v < 0 ? 2 : 1) },
+    mix: { value: 0.45, min: 0, max: 1, step: 0.005, label: "Mixing", format: pct, seconds: 9, color: "mean" },
+    see: { value: "all", label: "Can read", options: [["all", "All"], ["past", "Earlier"]] },
+    head: { value: "topic", label: "Head", options: [["topic", "Topic"], ["prev", "Previous"]] },
+  },
+  model: (s) => arrange(s.text, s.head, Math.round(s.word), s.turn, s.soft, s.see),
+  views: {
+    line: lineLabel,
+    pick: {
+      ...lineLabel,
+      point: (d) => {
+        const { at } = lineUp(d);
+        return { word: at.reduce((b, o, i) => (Math.abs(o.mid - d.x) < Math.abs(at[b].mid - d.x) ? i : b), 0) };
+      },
+    },
+    meaning: {
+      label: "A map of meaning. Words about water are to the right, words about money are near the top",
+      describe: (s, m) => { const [x, y] = m.after[s.word]; return `after reading, ${m.words[s.word]} is ${x > y * 1.5 ? "mostly about water" : y > x * 1.5 ? "mostly about money" : "still in between"}`; },
+      draw(d) {
+        const { ctx, s, m, c, fs } = d, a = map(d), on = s.on.mix ?? 0, me = s.word;
+        for (const g of grouped(m.words, m.at)) {
+          const mine = g.ids.includes(me), [x, y] = g.at;
+          if (mine) continue;
+          a.dot(x, y, { color: c.mute });
+          // The little words sit at the corner, so their name goes above, clear of the dots beside them.
+          if (x < 0.1 && y < 0.1) say(ctx, c, g.name, a.x(x) - 4, a.y(y) - fs * 1.8, c.mute, "left");
+          else a.tag(g.name, x, y, { color: c.mute });
+        }
+        const [x0, y0] = m.at[me];
+        if (on > 0) {
+          // Biggest share first, and the bigger the share the longer it takes.
+          const order = m.words.map((_, j) => j).sort((p, q) => m.shares[me][q] - m.shares[me][p]);
+          let x = x0, y = y0, left = s.mix;
+          for (const j of order) {
+            const share = m.shares[me][j], span = 0.08 + 0.52 * share, k = Math.min(1, left / span) * on;
+            if (left <= 0) break;
+            const nx = x + share * m.v[j][0] * k, ny = y + share * m.v[j][1] * k;
+            arrow(ctx, a.x(x), a.y(y), a.x(nx), a.y(ny), c.alpha("share", 0.9), 3.5);
+            // Only a step long enough to carry its name gets one. The sentence has every share.
+            const text = `${pct(share)} of ${m.words[j].toLowerCase()}`;
+            if (Math.hypot(a.x(nx) - a.x(x), a.y(ny) - a.y(y)) > (Math.abs(nx - x) > Math.abs(ny - y) ? ctx.measureText(text).width : fs * 2)) {
+              const flat = Math.abs(a.x(nx) - a.x(x)) > Math.abs(a.y(ny) - a.y(y));
+              say(ctx, c, text, flat ? (a.x(x) + a.x(nx)) / 2 : a.x((x + nx) / 2) - 9, flat ? a.y((y + ny) / 2) + (j === me ? fs * 1.7 : -fs * 0.7) : a.y((y + ny) / 2) + fs * 0.35 - (j === me ? fs * 1.1 : 0), c.share, flat ? "center" : "right");
+            }
+            [x, y, left] = [nx, ny, left - span];
+          }
+          a.dot(x0, y0, { color: c.alpha("mean", 0.35) });
+          a.dot(x, y, { color: c.mean });
+          say(ctx, c, m.words[me].toLowerCase(), a.x(x), a.y(y) - fs * 0.95, c.mean);
+        } else {
+          a.dot(x0, y0, { color: c.mean });
+          say(ctx, c, m.words[me].toLowerCase(), a.x(x0), a.y(y0) - fs * 0.95, c.mean);
+        }
+      },
+    },
+    match: {
+      label: "The query of the word asking, and the key of every word, as arrows. A key that points the same way as the query scores high",
+      describe: (s, m) => m.words.map((t, j) => `${t} scores ${m.scores[s.word][j].toFixed(1)}`).join(", "),
+      draw({ ctx, w, h, s, m, c, fs }) {
+        const R = s.head === "prev" ? 4.7 : 2.55, k = Math.min(w / 1.25, h) / 2 / R, x = (v) => w / 2 + v * k, y = (v) => h / 2 - v * k;
+        const q = m.q[s.word], len = Math.hypot(...q), u = q.map((v) => v / len), far = Math.hypot(w, h);
+        ctx.strokeStyle = c.alpha("ask", 0.25);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x(0) - u[0] * far, y(0) + u[1] * far);
+        ctx.lineTo(x(0) + u[0] * far, y(0) - u[1] * far);
+        ctx.stroke();
+        const spots = grouped(m.words, m.k);
+        for (const g of spots) {
+          const [a, b] = g.at, on = a * u[0] + b * u[1];
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = c.alpha("key", 0.6);
+          ctx.beginPath();
+          ctx.moveTo(x(a), y(b));
+          ctx.lineTo(x(on * u[0]), y(on * u[1]));
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = c.key;
+          ctx.beginPath();
+          ctx.arc(x(on * u[0]), y(on * u[1]), 3, 0, 7);
+          ctx.fill();
+        }
+        arrow(ctx, x(0), y(0), x(q[0]), y(q[1]), c.ask, 5);
+        for (const g of spots) arrow(ctx, x(0), y(0), x(g.at[0]), y(g.at[1]), c.key, 2.5);
+        for (const g of spots) {
+          // Beside the query's arrow, a name goes on the side away from it. Elsewhere it goes past the tip.
+          const [a, b] = g.at, l = Math.hypot(a, b), off = (a * -u[1] + b * u[0]) / l, turn = off < -1e-6 ? -1 : 1;
+          const behind = spots.some((o) => { const L = Math.hypot(...o.at); return L > l + 0.1 && (a * o.at[0] + b * o.at[1]) / l / L > 0.95; });
+          const close = behind || (a * u[0] + b * u[1]) / l > 0.8;
+          const under = off > 0 && (a * u[0] + b * u[1]) / l > 0.5 ? -1 : 1;
+          const [ox, oy] = behind ? [(b / l) * under, (-a / l) * under] : close ? [-u[1] * turn, u[0] * turn] : [a / l, b / l], side = ox, wide = close || Math.abs(side) > 0.35;
+          const tx = x(a) + ox * (close ? 14 : 9), ty = y(b) - oy * fs * (close ? 1.3 : 1) + (oy < 0 ? fs * 0.7 : 0);
+          say(ctx, c, `${g.name} ${score(m.scores[s.word][g.ids[0]])}`, tx, ty, c.key, wide ? (side > 0 ? "left" : "right") : "center");
+        }
+        // On the far side of the arrow from the nearest key, so the names stay apart.
+        const n = [-u[1], u[0]], near = spots.map((g) => ({ a: g.at[0] * u[0] + g.at[1] * u[1], b: g.at[0] * n[0] + g.at[1] * n[1] })).filter((g) => g.a > 0).sort((p, r) => Math.abs(p.b) - Math.abs(r.b))[0];
+        const flip = near && near.b > -1e-6 ? -1 : 1, ox = n[0] * flip, oy = n[1] * flip;
+        say(ctx, c, `“${m.words[s.word].toLowerCase()}” asks`, x(q[0] * 0.85) + ox * fs * 1.3, y(q[1] * 0.85) - oy * fs * 1.3 + fs * 0.35, c.ask, Math.abs(ox) < 0.35 ? "center" : ox > 0 ? "left" : "right");
+      },
+      point: ({ x, y, w, h, m }) => {
+        const dx = x - w / 2, dy = h / 2 - y;
+        if (Math.hypot(dx, dy) < 12) return null;
+        return { turn: Math.round(((deg(Math.atan2(dy, dx)) - m.given + 540) % 360) - 180) };
+      },
+    },
+    bars: {
+      label: "For each word, its score and the share of attention that score turns into",
+      describe: (s, m) => m.words.map((t, j) => `${t} ${pct(m.shares[s.word][j])}`).join(", "),
+      draw({ ctx, w, h, s, m, c, fs }) {
+        const row = Math.min(h / 7.2, 46), top = (h - row * 7) / 2 + row, name = Math.max(...m.words.map((t) => ctx.measureText(t).width)) + 12;
+        const num = ctx.measureText("−8.8").width + 8, cw = (w - name - 20) / 2, zero = name + cw * 0.38, unit = (cw * 0.62 - num) / 5.4;
+        const sx = name + cw + 20, full = cw - ctx.measureText("100%").width - 8, bar = Math.min(row * 0.55, 20), mid = fs * 0.36;
+        ctx.fillStyle = c.mute;
+        ctx.textAlign = "left";
+        ctx.fillText("score", zero, top - row * 0.4);
+        ctx.fillText("share", sx, top - row * 0.4);
+        m.words.forEach((t, j) => {
+          const y = top + (j + 0.5) * row, v = m.scores[s.word][j], p = m.shares[s.word][j];
+          say(ctx, c, t, 0, y + mid, j === s.word ? c.ask : c.ink, "left");
+          ctx.fillStyle = c.key;
+          ctx.fillRect(Math.min(zero, zero + v * unit), y - bar / 2, Math.max(1.5, Math.abs(v * unit)), bar);
+          ctx.fillStyle = c.share;
+          ctx.fillRect(sx, y - bar / 2, Math.max(1.5, p * full), bar);
+          say(ctx, c, score(v), zero + Math.max(0, v * unit) + 6, y + mid, c.key, "left");
+          say(ctx, c, pct(p), sx + p * full + 6, y + mid, c.share, "left");
+        });
+      },
+    },
+    soft: {
+      label: "Each word’s share, for every number the scores could be divided by",
+      describe: (s, m) => `the biggest share is ${pct(Math.max(...m.shares[s.word]))}`,
+      draw(d) {
+        const { s, m, c } = d, a = soft(d), all = curves(s.text, s.head, Math.round(s.word), s.turn, s.see);
+        a.guide({ x: 0.5 });
+        const best = m.shares[s.word].indexOf(Math.max(...m.shares[s.word]));
+        for (const g of grouped(m.words, m.k)) {
+          const j = g.ids[0];
+          a.line(all.map(([x, p]) => [x, p[j]]), { color: c.share, width: j === best ? 3 : 1.5, alpha: j === best ? 1 : 0.55 });
+        }
+        for (const g of grouped(m.words, m.k)) a.dot(s.soft, m.shares[s.word][g.ids[0]], { color: c.share });
+        // Where the curve runs flat along the top, the name goes under it.
+        const p = m.shares[s.word][best], name = m.words[best].toLowerCase();
+        if (p > 0.93) say(d.ctx, c, name, a.x(s.soft) + 8, a.y(p) + d.fs * 1.7, c.share, "left");
+        else a.tag(name, s.soft, p, { color: c.share });
+      },
+      point: (d) => ({ soft: Math.round(soft.at(d).x * 10) / 10 }),
+    },
+    grid: {
+      label: "Every word’s shares. Each row is one word asking, each column a word being read",
+      describe: (s, m) => `${m.words[s.word]} reads ${m.words.map((t, j) => `${t} ${pct(m.shares[s.word][j])}`).join(", ")}`,
+      draw(d) {
+        const b = gridBox(d.fs, d.m.words, d.w, d.h);
+        grid(d, d.m, b.x, b.top, b.size, b.tilt);
+      },
+      point: (d) => {
+        const b = gridBox(d.fs, d.m.words, d.w, d.h), i = Math.floor((d.y - b.top) / b.size);
+        return { word: Math.max(0, Math.min(5, i)) };
+      },
+    },
+    heads: {
+      label: "The shares of two heads, side by side",
+      describe: (s, m) => `${NAMES[s.head]}. ${m.words[s.word]} reads ${m.words.map((t, j) => `${t} ${pct(m.shares[s.word][j])}`).join(", ")}`,
+      draw(d) {
+        const { ctx, s, m, c, fs } = d, b = both(d);
+        HEADS.forEach((head, n) => {
+          const x = b.x + n * (b.size * 6 + b.gap), mine = head === s.head;
+          grid(d, mine ? m : arrange(s.text, head, Math.round(s.word), 0, s.soft, s.see), x, b.top, b.size, b.tilt, { rows: n === 0, strong: mine });
+          say(ctx, c, ["Topic head", "Previous head"][n], x + b.size * 3, b.top - (b.tilt ? b.lift : fs * 1.6) - fs * 0.6, mine ? c.ink : c.mute);
+        });
+      },
+      point: (d) => {
+        const b = both(d), i = Math.floor((d.y - b.top) / b.size), n = d.x > b.x + b.size * 6 + b.gap / 2 ? 1 : 0;
+        return { word: Math.max(0, Math.min(5, i)), head: HEADS[n] };
+      },
+    },
+  },
+  readouts: {
+    from: { label: "Reads most from", value: (s, m) => m.words[m.shares[s.word].indexOf(Math.max(...m.shares[s.word]))].toLowerCase(), color: "share" },
+    share: { label: "Its share", value: (s, m) => pct(Math.max(...m.shares[s.word])) },
+  },
+  steps: [
+    {
+      title: "One word, two meanings",
+      line: "“Bank” starts out as the same numbers in both sentences.",
+      text: `<p>A language model turns each word into a list of numbers. Here there are only two, so every word is a point on a map: to the right if it’s about water, higher up if it’s about money.</p><p>“Bank” could be either, so it starts in the middle. In [[the river sentence|text=river]] and in [[the cash sentence|text=cash]] it starts on exactly the same spot. The word alone can’t say which bank it is. The rest of the sentence can.</p>`,
+      views: ["meaning", "line"], controls: ["text"], layers: [],
+    },
+    {
+      title: "One asks, the others answer",
+      line: "“Bank” sends out a question, and every word has a label. The best match scores highest.",
+      text: `<p>Each word gets two more lists of numbers. Its {ask|query} is what it’s looking for. Its {key|key} is what it offers to others. Both are drawn as arrows here.</p><p>The score is how far a key reaches along the query, times the query’s length. If two arrows point the same way, the score is high. If they point apart, it drops below zero.</p><p>The query of “bank” points towards things, so “river” wins. If it were [[turned towards actions|turn=107]], “rose” would win instead. Training a model is what turns these arrows to useful directions.</p>`,
+      views: ["match", "line"], controls: ["turn", "text"], layers: ["scores"],
+    },
+    {
+      title: "Scores become shares",
+      line: "Softmax turns any scores into shares that add up to 100%. Dividing first keeps one word from taking everything.",
+      text: `<p>Scores can be any size, even negative. A step called softmax turns them into {share|shares} that add up to 100%. It favours the high scores strongly, so a lead of a few points takes most of the attention.</p><p>Before that, the scores are divided by a fixed number. If it’s [[very small|soft=-2]], the best match takes everything. If it’s [[very large|soft=4]], every word gets about the same and the question hardly matters.</p><p>The usual choice is the square root of how many numbers a key has. That’s √2 here. With 64 numbers per key it’s 8, because longer lists give bigger scores.</p>`,
+      views: ["bars", "soft"], controls: ["soft"], layers: ["arcs"],
+    },
+    {
+      title: "Mix the answers in",
+      line: "Each word hands over its meaning in proportion to its share, and “bank” moves.",
+      text: `<p>Each word also has a third list, its value: what it hands over when it’s read. “Bank” takes {share|a share of each value} and adds them all to its own numbers.</p><p>Most of it comes from “river”, so “bank” {mean|moves towards water}. [[With “cash” in the sentence|text=cash,mix=1]], the same steps move it towards money.</p><p>If the question had been [[aimed at the little words|turn=-138,mix=1]], “bank” would hardly move, because they have little to hand over.</p>`,
+      views: ["meaning", "line"], controls: ["mix", "text", "turn"], layers: ["arcs", "mix"], play: "mix",
+    },
+    {
+      title: "Every word at once",
+      line: "All the words ask at the same time, so the whole sentence becomes one grid of shares.",
+      text: `<p>So far only “bank” was asking. In fact every word does it, each with its own query. Each row of the grid is one word asking, and each row adds up to 100%.</p><p>[[“River”|word=1]] looks for an action and finds “rose”. [[“Rose”|word=2]] looks for a thing and finds “river”.</p><p>No row waits for another, so a graphics chip can work them all out together. The price is size: twice as many words make four times as many squares.</p>`,
+      views: ["grid", "pick"], controls: ["word"], layers: ["arcs"], set: { turn: 0, text: "river" },
+    },
+    {
+      title: "No looking ahead",
+      line: "A model that writes one word at a time may only read the words before it.",
+      text: `<p>When a model writes, the later words don’t exist yet. So it’s trained with that half of the grid blocked. The blocked scores are removed before softmax, and the words that are left still share 100%.</p><p>This changes what a word can find. [[With every word open|see=all,word=1]], “river” reads “rose”. [[With only earlier words|see=past,word=1]] it can’t, so it settles for “The” and itself.</p><p>“Bank” comes last, so it loses nothing.</p>`,
+      views: ["grid", "pick"], controls: ["word", "see"], layers: ["arcs"], set: { see: "past", word: 1 },
+    },
+    {
+      title: "Several heads",
+      line: "One layer asks several different questions side by side. Each set of questions is a head.",
+      text: `<p>One question isn’t enough. A word may need its topic, the word before it and the name it refers to. So a layer has several heads, each with its own queries, keys and values.</p><p>The [[first head|head=topic,word=5]] is the one so far. The [[second|head=prev,word=5]] ignores meaning and looks only at position, so each word reads the one just before it. Heads like that do turn up in real models.</p><p>The smallest GPT-2 has 12 heads in each layer and 12 layers, one after another. Each layer starts from the words as the last one left them, so later questions can be about meanings that earlier ones worked out.</p>`,
+      views: ["heads", "pick"], controls: ["head", "word"], layers: ["arcs"], set: { word: 5 },
+    },
+  ],
+  panel: {
+    views: ["match", "meaning", "grid"],
+    controls: [{ label: "The sentence", items: ["text", "word"] }, { label: "The question", items: ["head", "turn"] }, { label: "The shares", items: ["see", "soft"] }],
+    readouts: ["from", "share"],
+    presets: [
+      { label: "The usual way", set: {} },
+      { label: "Wrong question", set: { turn: 107 } },
+      { label: "No division", set: { soft: -2 } },
+      { label: "Too much division", set: { soft: 4 } },
+    ],
+    set: { mix: 1, see: "past" },
+  },
+  assumptions: [
+    "The numbers were picked by hand so that the arrows can be read. A real model learns them, and they rarely mean anything as tidy as “thing” or “water”.",
+    "Each word has two numbers per query, key and value here. Real models use dozens, and hundreds or thousands for the word itself.",
+    "Real models split text into pieces that are often shorter than a word, and add a marker at the start.",
+    "A real layer joins the answers of all its heads and passes them through one more table of numbers. It also rescales them, and a second kind of layer follows. None of that is shown.",
+    "The arithmetic is the real one: scores, division, softmax and the weighted sum. It is checked against a published example.",
+  ],
+});
+</script>
+</body>
+</html>

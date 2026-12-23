@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import { cycle, volume, drop, STROKE } from "./model.mjs";
+const near = (a, b, e, t) => assert.ok(Math.abs(a - b) <= e, `${t}: ${a} vs ${b}`);
+near(drop(180), STROKE, 1e-9, "the piston travels one stroke");
+near(volume(180, 10) / volume(0, 10), 10, 1e-9, "compression ratio");
+const noBurn = cycle({ ratio: 10, advance: -200, throttle: 1 });
+near(noBurn.p[360] / 101325, 10 ** 1.32, 0.3, "compression alone follows pV^γ");
+const best = [...Array(61).keys()].map((a) => [a, cycle({ ratio: 10, advance: a, throttle: 1 }).torque]).sort((a, b) => b[1] - a[1])[0];
+assert.ok(best[0] > 10 && best[0] < 40, `best spark ${best[0]}° before the top`);
+const c = cycle({ ratio: 10, advance: best[0], throttle: 1 });
+assert.ok(c.peakAt - 360 > 5 && c.peakAt - 360 < 20, `best torque puts the peak ${c.peakAt - 360}° after the top (rule of thumb: about 15)`);
+const otto = 1 - 10 ** (1 - 1.32);
+assert.ok(c.efficiency < otto && c.efficiency > 0.25, `efficiency ${c.efficiency} under the Otto limit ${otto}`);
+assert.ok(cycle({ ratio: 13, advance: best[0], throttle: 1 }).efficiency > c.efficiency, "more squeeze, more work");
+console.log("ok", { best: best[0], peak: (c.peak / 1e5).toFixed(0) + " bar", at: c.peakAt - 360, torque: c.torque.toFixed(1), eff: c.efficiency.toFixed(3) });

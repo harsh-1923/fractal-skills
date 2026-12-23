@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why queues get out of hand</title>
+<link rel="stylesheet" href="explain.css">
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import { model, averageWait, HOUR } from "./model.mjs";
+
+const mins = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} min`;
+const pct = (v) => `${Math.round(v * 100)}%`;
+const wait = Explain.memo(averageWait, 2000);
+const LOADS = Array.from({ length: 33 }, (_, i) => 0.3 + (i * 0.65) / 32);
+const curve = Explain.memo((spread) => LOADS.map((l) => [l, wait(l, spread)]));
+
+const trace = Explain.axes({ x: [0, HOUR], y: [0, 16], xTicks: [0, 15, 30, 45, 60], yTicks: [0, 5, 10, 15], xLabel: "minutes", yLabel: "people waiting", pad: { l: 30 } });
+const busy = Explain.axes({ x: [0.3, 0.95], y: [0, 40], xTicks: [0.3, 0.5, 0.7, 0.9], fx: pct, yTicks: [0, 10, 20, 30, 40], xLabel: "how busy the desk is", yLabel: "average wait, minutes", pad: { l: 30 } });
+const map = Explain.axes({ x: [0.3, 0.95], y: [0, 1.5], xTicks: [0.3, 0.5, 0.7, 0.9], fx: pct, yTicks: [0, 0.5, 1, 1.5], xLabel: "how busy the desk is", yLabel: "unevenness", pad: { l: 30 } });
+const waits = Explain.memo(() => map.grid(52, 40, (l, v) => Math.sqrt(wait(l, v) / 40)));
+
+Explain({
+  title: "Why queues get out of hand",
+  lede: "A desk that is busy 80% of the time sounds like it has room to spare. The line in front of it says otherwise.",
+  colors: { load: "oklch(0.52 0.17 255)", spread: "oklch(0.58 0.15 55)", wait: "oklch(0.52 0.2 350)" },
+  params: {
+    t: { value: 0, min: 0, max: HOUR, step: 0.1, seconds: 20, label: "Time", format: (v) => `${Math.round(v)} min` },
+    load: { value: 0.8, min: 0.3, max: 0.95, step: 0.01, label: "How busy", format: pct, color: "load" },
+    spread: { value: 1, min: 0, max: 1.5, step: 0.1, label: "Unevenness", format: (v) => v.toFixed(1), color: "spread" },
+  },
+  model,
+  views: {
+    desk: {
+      label: "People waiting in line at one desk",
+      describe: (s, m) => `${m.hour.filter((p) => p.at <= s.t && p.start > s.t).length} people waiting at ${Math.round(s.t)} minutes`,
+      draw({ ctx, w, h, s, m, c, fs }) {
+        const y = h / 2, desk = Math.min(100, w * 0.17);
+        const here = m.hour.find((p) => p.start <= s.t && p.end > s.t);
+        const line = m.hour.filter((p) => p.at <= s.t && p.start > s.t);
+        const unit = Math.min(30, h * 0.12, w / 24), size = (p) => unit * Math.sqrt(Explain.clamp(p.job, 0.15, 4));
+        ctx.fillStyle = c.ink;
+        ctx.fillRect(desk - unit * 2.6, y - unit * 2.2, 6, unit * 4.4);
+        ctx.textAlign = "center";
+        if (here) {
+          ctx.beginPath();
+          ctx.arc(desk, y, size(here), 0, 7);
+          ctx.fillStyle = c.line;
+          ctx.fill();
+          const done = (s.t - here.start) / here.job;
+          ctx.beginPath();
+          ctx.moveTo(desk, y);
+          ctx.arc(desk, y, size(here), -Math.PI / 2, -Math.PI / 2 + done * 2 * Math.PI);
+          ctx.fillStyle = c.ink;
+          ctx.fill();
+        } else {
+          ctx.fillStyle = c.mute;
+          ctx.fillText("free", desk, y + fs / 3);
+        }
+        ctx.fillStyle = c.wait;
+        let x = desk + unit * 3.6;
+        const need = line.reduce((n, p) => n + size(p) * 2 + 6, 0), squeeze = Math.min(1, (w - x - 10) / need);
+        for (const p of line) {
+          const r = size(p);
+          x += r * squeeze;
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, 7);
+          ctx.fill();
+          x += (r + 6) * squeeze;
+        }
+        ctx.globalAlpha = 1;
+        ctx.textAlign = "left";
+        ctx.fillStyle = c.mute;
+        ctx.fillText("A bigger dot is a longer job", desk - unit * 2.6, y + unit * 2.2 + fs * 2);
+      },
+    },
+    trace: {
+      label: "Line length over the hour",
+      draw(d) {
+        const { ctx, s, m, c } = d, a = trace(d);
+        ctx.globalAlpha = 1;
+        a.line(m.trace, { color: c.wait, width: 2 });
+        const [t, n] = m.trace[Math.min(Math.round(s.t * 4), m.trace.length - 1)];
+        a.dot(t, n, { color: c.wait });
+      },
+      point: (d) => ({ t: trace.at(d).x }),
+    },
+    curve: {
+      label: "Average wait against how busy the desk is",
+      describe: (s) => `${mins(wait(s.load, s.spread))} at ${pct(s.load)} busy`,
+      draw(d) {
+        const { s, c } = d, a = busy(d);
+        a.line(curve(s.spread), { color: c.wait, width: 2.5 });
+        const v = wait(s.load, s.spread);
+        a.guide({ x: s.load, color: c.load });
+        a.dot(s.load, Math.min(v, 40), { color: c.wait });
+        a.tag(mins(v), s.load, Math.min(v, 40));
+      },
+      point: (d) => ({ load: busy.at(d).x }),
+    },
+    map: {
+      label: "Average wait for every busyness and unevenness",
+      describe: (s) => `${mins(wait(s.load, s.spread))} here`,
+      draw(d) {
+        const { s, c } = d, a = map(d);
+        a.heat(waits(), { color: "wait" });
+        a.dot(s.load, s.spread, { color: c.ink });
+        a.tag(mins(wait(s.load, s.spread)), s.load, s.spread);
+      },
+      point: (d) => ({ load: map.at(d).x, spread: map.at(d).y }),
+    },
+  },
+  readouts: { wait: { label: "Average wait", value: (s) => mins(wait(s.load, s.spread)), color: "wait" } },
+  steps: [
+    {
+      title: "One desk",
+      line: "The desk is free for 12 minutes of every hour. A line still forms.",
+      text: `<p>People come to a desk one at a time. Each job takes about a minute, and over a day the desk is busy {load} of the time.</p><p>Some jobs are long and some are short, and people don’t arrive evenly. If three long jobs land together, everyone behind them waits, even though the desk was free a few minutes earlier.</p>`,
+      views: ["desk"], controls: ["t"], set: { t: 27 }, play: "t",
+    },
+    {
+      title: "The whole hour",
+      line: "The line comes in bursts, and each burst takes a long time to clear.",
+      text: `<p>If the hour is drawn all at once, the line turns out to come in bursts. It is empty for a while, then it climbs and takes a long time to clear.</p><p>The free minutes don’t help, because they come when nobody is there to use them.</p>`,
+      views: ["desk", "trace"], controls: ["t", "load"], play: "t",
+    },
+    {
+      title: "Every level of busy",
+      line: "The last few percent cost more waiting than all the rest.",
+      text: `<p>Now each point on the curve is a whole run of thousands of people. The {wait|average wait} barely moves until the desk is about {load|80% busy}. Then it takes off.</p><p>Going [[from 50% to 60%|load=0.6]] adds well under a minute. Going [[from 85% to 95%|load=0.95]] adds more than ten.</p><p>A desk clears a burst with its free time. If the free time is halved, every burst takes about twice as long to clear.</p>`,
+      views: ["curve", "trace"], controls: ["load", "t"], set: { t: 30 },
+    },
+    {
+      title: "Uneven jobs",
+      line: "If every job were the same, a busy desk would have no line at all.",
+      text: `<p>Being busy is only half of it. If every job took the same time and people came at a steady pace, [[there would be no line|spread=0]], even at 95%.</p><p>The more {spread|uneven} the jobs and arrivals are, the earlier the wait takes off. Each spot on the map is one desk. The dark corner is where a desk is both very busy and very uneven.</p><p>So there are two ways out of the corner. Add free time, or make the work more even.</p>`,
+      views: ["map", "curve"], controls: ["load", "spread"], set: { load: 0.9 },
+    },
+  ],
+  panel: { views: ["map", "curve", "desk", "trace"], controls: ["load", "spread", "t"], readouts: ["wait"], set: { t: 27 }, play: "t" },
+  assumptions: [
+    "One desk, one line, and nobody gives up and leaves.",
+    "Jobs and gaps between arrivals follow the same uneven (lognormal) pattern. Unevenness is the standard deviation divided by the mean.",
+    "Each average is one simulated run of 6,000 people, so it wobbles by a few percent. It was checked against Kingman’s formula.",
+  ],
+});
+</script>
+</body>
+</html>

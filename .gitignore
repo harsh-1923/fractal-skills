@@ -1,0 +1,10 @@
+.DS_Store
+node_modules/
+__pycache__/
+# What the kit makes: packed pages, checker screenshots, recordings.
+skills/*/examples/*/*.html
+!skills/*/examples/*/index.html
+skills/*/examples/*/story/storyboard.html
+skills/*/examples/**/film/
+skills/*/examples/**/check/
+skills/*/examples/**/shots/

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why grain jams</title>
+<link rel="stylesheet" href="explain.css">
+<script type="importmap">
+{ "imports": { "rapier": "https://cdn.jsdelivr.net/npm/@dimforge/rapier2d-deterministic-compat@0.21.0/dist/rapier.mjs" } }
+</script>
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import * as R from "rapier";
+import { recorder } from "./physics.mjs";
+import { hopper, out, jammed, arch, radii, shoulder, row, share, GRAINS, SECONDS, HZ, BIN, FEW, TRIES, WIDTHS } from "./model.mjs";
+await R.init();
+
+const pour = recorder((width, seed) => hopper(R, width, seed), { seconds: SECONDS, hz: HZ, keep: 16 });
+// The arch doesn't move, so it's found once for each jam.
+const found = Explain.memo((width, seed, n, t) => arch(pour(width, seed).at(t), width, seed));
+let last = {};
+const chain = (width, seed, n, t) => {
+  const key = `${width} ${seed} ${n}`;
+  return (last[key] ??= found(width, seed, n, t));
+};
+const SHOWN = 20, stuck = (n) => GRAINS - n > FEW;
+const curve = WIDTHS.map((x) => [x, share(x) * 100]);
+const A = Explain.axes({ x: [2, 7], y: [0, 100], xTicks: [2, 3, 4, 5, 6, 7], yTicks: [0, 50, 100], fy: (v) => `${v}%`, xLabel: "gap, in grains", yLabel: "pours that jammed", pad: { l: 40 } });
+const B = Explain.axes({ x: [0.4, SHOWN + 0.6], y: [0, GRAINS], xTicks: [1, 5, 10, 15, 20], yTicks: [0, 110, 220], xLabel: "try", yLabel: "grains out", pad: { l: 32 } });
+
+Explain({
+  title: "Why grain jams",
+  lede: "Grain pours from a hopper, then stops with the gap wide open. Nothing is blocking it except the grains.",
+  shells: ["lesson", "slides", "panel"],
+  colors: { grain: "oklch(0.78 0.11 78)", arch: "oklch(0.52 0.2 350)", pour: "oklch(0.52 0.13 230)" },
+  params: {
+    t: { value: 1.5, min: 0, max: SECONDS, step: 0.02, seconds: 2 * SECONDS, label: "Time", format: (v) => `${v.toFixed(1)} s` },
+    width: { value: 4.5, min: 2, max: 7, step: 0.25, label: "Gap", format: (v) => `${v} grains` },
+    seed: { value: 1, min: 1, max: SHOWN, step: 1, label: "Try", format: (v) => `${v}` },
+  },
+  model: (s) => {
+    const tape = pour(s.width, s.seed), state = tape.at(s.t), n = out(state), stop = jammed(tape, s.t);
+    return { state, n, stop, arch: stop ? chain(s.width, s.seed, n, s.t) : [] };
+  },
+  views: {
+    hopper: {
+      label: "Grains in a hopper with a gap at the bottom",
+      describe: (s, m) => `A gap ${s.width} grains wide. ${m.n} of ${GRAINS} grains are out${m.stop ? ", and it has jammed" : ""}`,
+      draw({ ctx, w, h, s, m, c }) {
+        const k = Math.min((w - 12) / (BIN + 0.6), (h - 8) / 27), x = (v) => w / 2 + v * k, y = (v) => h - 4 - (v + 5.5) * k, r = radii(s.seed), top = shoulder(s.width);
+        const inArch = new Set(m.arch), on = s.on.arch;
+        for (let i = 0; i < GRAINS; i++) {
+          if (m.state[2 * i + 1] < -6) continue;
+          const lit = inArch.has(i) && on > 0;
+          ctx.globalAlpha = m.stop && !lit ? 1 - 0.45 * on : 1;
+          ctx.fillStyle = lit ? c.arch : c.grain;
+          ctx.beginPath();
+          ctx.arc(x(m.state[2 * i]), y(m.state[2 * i + 1]), r[i] * k - 0.5, 0, 7);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = c.ink;
+        ctx.lineWidth = 3;
+        ctx.lineJoin = ctx.lineCap = "round";
+        for (const d of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(x((d * s.width) / 2) + d * 1.5, y(0));
+          ctx.lineTo(x((d * BIN) / 2) + d * 1.5, y(top));
+          ctx.lineTo(x((d * BIN) / 2) + d * 1.5, y(21));
+          ctx.stroke();
+        }
+      },
+    },
+    tries: {
+      label: "How many grains got out on each of twenty tries",
+      describe: (s) => `Try ${s.seed}: ${row(s.width)[s.seed - 1]} grains out`,
+      draw(d) {
+        const { ctx, s, c } = d, a = B(d), half = (a.x(1) - a.x(0)) * 0.34;
+        row(s.width).slice(0, SHOWN).forEach((n, i) => {
+          ctx.globalAlpha = i + 1 === s.seed ? 1 : 0.35;
+          ctx.fillStyle = stuck(n) ? c.arch : c.pour;
+          ctx.fillRect(a.x(i + 1) - half, a.y(n) - 1, half * 2, a.b - a.y(n) + 1);
+        });
+        ctx.globalAlpha = 1;
+      },
+      point: (d) => ({ seed: Math.round(B.at(d).x) }),
+    },
+    curve: {
+      label: "How often each gap jams",
+      describe: (s) => `${Math.round(share(s.width) * 100)}% of pours jam at ${s.width} grains wide`,
+      draw(d) {
+        const { s, c } = d, a = A(d), v = share(s.width) * 100;
+        a.line(curve, { color: c.arch, width: 2.5 });
+        a.dot(s.width, v, { color: c.arch });
+        a.tag(`${Math.round(v)}%`, s.width, v, { color: c.arch });
+      },
+      point: (d) => ({ width: A.at(d).x }),
+    },
+  },
+  readouts: {
+    out: { label: "Grains out", value: (s, m) => `${m.n} of ${GRAINS}` },
+    state: { label: "Now", value: (s, m) => (m.stop ? "Jammed" : stuck(m.n) ? "Pouring" : "Emptied") },
+  },
+  steps: [
+    {
+      title: "A wide gap pours",
+      line: "If the gap is seven grains wide, the whole bin empties.",
+      text: `<p>The gap here is seven grains wide. The grains at the bottom fall out, the ones above drop into their place, and the bin empties.</p><p>The grains are pressing on each other all the way down, and rubbing. That slows them, but there’s always room to get past.</p>`,
+      views: ["hopper"], controls: ["t"], readouts: ["out", "state"], set: { width: 7, seed: 5, t: 0 }, play: "t",
+    },
+    {
+      title: "A narrower gap jams",
+      line: "The grains lock into an arch, and the arch holds up everything above it.",
+      text: `<p>Now the gap is four and a half grains wide. Any one grain could still fall through with plenty of room, and for a moment they do. Then it stops.</p><p>A few grains have met across the gap and wedged into an {arch|arch}. Each one is held up by its neighbours, and the two at the ends rest on the sides. The weight above only presses them tighter together, the way it does in a stone bridge.</p>`,
+      views: ["hopper"], controls: ["t"], readouts: ["out", "state"], layers: ["arch"], set: { width: 4.5, seed: 1, t: 0 }, play: "t",
+    },
+    {
+      title: "The same gap, twenty times",
+      line: "If the bin is filled again, the same gap may jam at once, later, or never.",
+      text: `<p>Here is the same bin and the same gap, filled twenty times. The only difference is how the grains happened to settle.</p><p>Some tries {arch|jam} almost at once. Some jam halfway, and some {pour|empty}. [[Try 3|seed=3,t=7]] empties, and [[try 1|seed=1,t=7]] doesn’t.</p><p>An arch forms only when the right grains arrive together, so nobody can say when a pour will jam. We can only say how often.</p>`,
+      views: ["tries", "hopper"], controls: ["seed", "t"], readouts: ["out"], layers: ["arch"], set: { t: SECONDS, seed: 1 },
+    },
+    {
+      title: "Every width",
+      line: "Between three and six grains wide, a hopper goes from always jamming to almost never.",
+      text: `<p>Each point is ${TRIES} pours. [[At three grains wide|width=3]] every one of them jammed. [[At six|width=6]] only six did.</p><p>A wider gap needs a longer arch. Every extra grain in it is one more that has to be in the right place, so long arches are rare.</p><p>That’s why the gap in a real hopper is made several grains wide. A wide gap makes a jam rare long before it makes one impossible.</p>`,
+      views: ["curve", "hopper"], controls: ["width", "seed"], readouts: ["out"], layers: ["arch"], set: { t: SECONDS, width: 4.5 },
+    },
+  ],
+  panel: {
+    views: ["hopper", "curve", "tries"], controls: ["width", "seed", "t"], readouts: ["out", "state"], play: "t",
+    presets: [{ label: "Always jams", set: { width: 2.5 } }, { label: "Could go either way", set: { width: 4.5, seed: 1 } }, { label: "Pours freely", set: { width: 7 } }],
+  },
+  assumptions: [
+    "The grains are round and flat, like coins between two sheets of glass. In a real, deep hopper the numbers are different, but it jams in the same way.",
+    "Grains differ in size by up to a tenth either way, and rub with a friction of 0.5. Rough, long or damp grains jam at wider gaps.",
+    "The bin never shakes. A knock can break an arch, which is why people hit hoppers.",
+    `A physics engine (Rapier) works out every push between the grains. A pour counts as jammed if it stops with more than ${FEW} of the ${GRAINS} grains inside.`,
+    "Seconds are for grains 10 cm across. For grains of 1 cm, everything happens about three times faster. The clock here plays at half speed.",
+  ],
+});
+</script>
+</body>
+</html>

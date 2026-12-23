@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TITLE</title>
+<link rel="stylesheet" href="explain.css">
+<!-- 3D only: delete this map and the two imports below in a 2D piece. -->
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/controls/OrbitControls.js": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js"
+} }
+</script>
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { model } from "./model.mjs";
+
+Explain({ title: "TITLE", three: { THREE, OrbitControls }, params: {}, model, views: {}, steps: [] });
+</script>
+</body>
+</html>

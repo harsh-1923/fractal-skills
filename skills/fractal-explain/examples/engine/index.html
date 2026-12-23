@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Four-stroke engine</title>
+<link rel="stylesheet" href="explain.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/controls/OrbitControls.js": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js"
+} }
+</script>
+</head>
+<body>
+<main id="explain"></main>
+<script src="explain.js"></script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { cycle, volume, drop, BORE, STROKE, ROD } from "./model.mjs";
+
+const run = Explain.memo((ratio, advance, throttle) => cycle({ ratio, advance, throttle }), 600);
+const sweep = Explain.memo((ratio, throttle) => Array.from({ length: 36 }, (_, i) => [i * 2 - 10, run(ratio, i * 2 - 10, throttle).torque]));
+const STROKES = [["intake", "Intake"], ["squeeze", "Compression"], ["power", "Power"], ["exhaust", "Exhaust"]];
+const strokeAt = (a) => STROKES[Math.min(3, Math.floor(a / 180))];
+const bar = (p) => p / 1e5;
+const advanceText = (v) => (v === 0 ? "at the top" : `${Math.abs(v)}° ${v > 0 ? "before" : "after"}`);
+
+const pv = Explain.axes({ x: [0, 620], y: [0, 110], xTicks: [0, 200, 400, 600], yTicks: [0, 50, 100], xLabel: "volume, cm³", yLabel: "pressure, bar", pad: { l: 30 } });
+const pa = Explain.axes({ x: [0, 720], y: [0, 110], xTicks: [0, 180, 360, 540, 720], fx: (v) => `${v}°`, yTicks: [0, 50, 100], xLabel: "crank angle", yLabel: "pressure, bar", pad: { l: 30, r: 18 } });
+const tq = Explain.axes({ x: [-10, 60], y: [0, 70], xTicks: [0, 20, 40, 60], fx: (v) => `${v}°`, yTicks: [0, 35, 70], xLabel: "spark, degrees before the top", yLabel: "torque, N·m", pad: { l: 30 } });
+// Each stroke keeps its colour in every view.
+const strokes = (a, m, s, xy) => STROKES.forEach(([k], i) => {
+  const pts = [];
+  for (let d = i * 180; d <= (i + 1) * 180; d += 2) pts.push(xy(d));
+  a.line(pts, { color: a.c[k], width: 2 });
+});
+
+Explain({
+  title: "Four-stroke engine",
+  shells: ["panel"],
+  three: { THREE, OrbitControls },
+  colors: { intake: "oklch(0.6 0.13 235)", squeeze: "oklch(0.5 0.17 300)", power: "oklch(0.6 0.2 35)", exhaust: "oklch(0.55 0.03 260)", spark: "oklch(0.62 0.13 85)", ratio: "oklch(0.5 0.12 160)", metal: "oklch(0.86 0.008 260)" },
+  params: {
+    crank: { value: 372, min: 0, max: 720, step: 1, seconds: 9, cyclic: true, label: "Crank", format: (v) => `${Math.round(v)}°` },
+    advance: { value: 26, min: -10, max: 60, step: 1, label: "Spark", format: advanceText, color: "spark" },
+    ratio: { value: 10, min: 6, max: 14, step: 0.5, label: "Compression", format: (v) => `${v} : 1`, color: "ratio" },
+    throttle: { value: 1, min: 0.3, max: 1, step: 0.05, label: "Throttle", format: (v) => `${Math.round(v * 100)}%`, color: "intake" },
+  },
+  model: ({ advance, ratio, throttle, crank }) => {
+    const c = run(ratio, advance, throttle);
+    return { ...c, now: c.p[Math.round(crank) % 720], volume: volume(crank, ratio) };
+  },
+  views: {
+    engine: {
+      label: "Cutaway of the cylinder, piston, rod and crank",
+      describe: (s, m) => `${strokeAt(s.crank)[1]} stroke, ${bar(m.now).toFixed(0)} bar`,
+      camera: { position: [3.2, 4.1, 11.4], target: [0, 2.55, 0], fov: 33, aspect: 0.8 },
+      scene({ scene, c, label }) {
+        const k = 20, r = (STROKE * k) / 2, R = (BORE * k) / 2, L = ROD * k, top = r + L;
+        scene.add(new THREE.HemisphereLight(0xffffff, 0xb8bcc8, 2.2));
+        const key = new THREE.DirectionalLight(0xffffff, 2.2);
+        key.position.set(3, 6, 6);
+        scene.add(key);
+        const metal = new THREE.MeshStandardMaterial({ color: c.hex("metal"), roughness: 0.45, metalness: 0.25, side: THREE.DoubleSide });
+        const dark = metal.clone();
+        dark.color.multiplyScalar(0.72);
+        const add = (geo, mat = metal, parent = scene) => {
+          const m = new THREE.Mesh(geo, mat);
+          parent.add(m);
+          return m;
+        };
+        // Only the back half of the wall, so the inside is in view.
+        const wall = add(new THREE.CylinderGeometry(R + 0.09, R + 0.09, 2.15, 48, 1, true, Math.PI / 2, Math.PI));
+        const piston = add(new THREE.CylinderGeometry(R - 0.02, R - 0.02, 0.75, 48), dark);
+        const rod = add(new THREE.BoxGeometry(0.24, L, 0.16));
+        const crank = new THREE.Group();
+        scene.add(crank);
+        for (const z of [-0.24, 0.24]) {
+          const web = add(new THREE.BoxGeometry(0.42, r + 0.85, 0.16), dark, crank);
+          web.position.set(0, r / 2 - 0.22, z);
+        }
+        const pin = add(new THREE.CylinderGeometry(0.15, 0.15, 0.7, 24), metal, crank);
+        pin.rotation.x = Math.PI / 2;
+        pin.position.y = r;
+        const shaft = add(new THREE.CylinderGeometry(0.2, 0.2, 1.5, 24), metal, crank);
+        shaft.rotation.x = Math.PI / 2;
+        const gasMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false });
+        const gas = add(new THREE.CylinderGeometry(R - 0.03, R - 0.03, 1, 48), gasMat);
+        const head = new THREE.Group();
+        scene.add(head);
+        const lid = add(new THREE.CylinderGeometry(R + 0.09, R + 0.09, 0.16, 48, 1, false, Math.PI / 2, Math.PI), metal, head);
+        lid.position.y = 0.09;
+        const valve = (x, color) => {
+          const g = new THREE.Group();
+          const mat = new THREE.MeshStandardMaterial({ color: c.hex(color), roughness: 0.5 });
+          add(new THREE.CylinderGeometry(0.28, 0.33, 0.07, 32), mat, g);
+          add(new THREE.CylinderGeometry(0.05, 0.05, 0.8, 16), mat, g).position.y = 0.42;
+          g.position.x = x;
+          head.add(g);
+          return g;
+        };
+        const inlet = valve(-0.45, "intake"), outlet = valve(0.45, "exhaust");
+        const plug = add(new THREE.CylinderGeometry(0.06, 0.06, 0.6, 16), dark, head);
+        plug.position.y = 0.28;
+        const flash = add(new THREE.SphereGeometry(0.13, 24, 16), new THREE.MeshBasicMaterial({ color: c.hex("spark") }), head);
+        const inAt = new THREE.Object3D(), outAt = new THREE.Object3D();
+        head.add(inAt, outAt);
+        inAt.position.set(-0.6, 1.05, 0);
+        outAt.position.set(0.6, 1.05, 0);
+        label("Intake", inAt, { color: "intake" });
+        label("Exhaust", outAt, { color: "exhaust" });
+        const lift = (a, from, to) => (a > from && a < to ? Math.sin(((a - from) / (to - from)) * Math.PI) * 0.3 : 0);
+        return ({ s, m }) => {
+          const a = s.crank, t = (a * Math.PI) / 180;
+          const y = top - drop(a) * k, gap = (STROKE * k) / (s.ratio - 1), lidY = top + gap + 0.37;
+          piston.position.y = y;
+          const [px, py] = [r * Math.sin(t), r * Math.cos(t)];
+          rod.position.set(px / 2, (py + y) / 2, 0);
+          rod.rotation.z = Math.atan2(px, y - py);
+          crank.rotation.z = -t;
+          head.position.y = lidY;
+          wall.position.y = lidY - 2.15 / 2;
+          const height = Math.max(lidY - (y + 0.375), 0.02);
+          gas.scale.y = height;
+          gas.position.y = lidY - height / 2;
+          gasMat.color.set(c.hex(strokeAt(a)[0]));
+          gasMat.opacity = 0.18 + 0.6 * Math.min(1, Math.sqrt(bar(m.now) / 90));
+          inlet.position.y = -lift(a, 0, 200) * Math.min(1, gap + drop(a) * k);
+          outlet.position.y = -lift(a, 500, 720) * Math.min(1, gap + drop(a) * k);
+          flash.visible = a >= m.spark && a < m.spark + 14;
+        };
+      },
+    },
+    loop: {
+      label: "Pressure against volume over one cycle. The area inside is the work done",
+      describe: (s, m) => `${Math.round(m.work)} joules per cycle`,
+      draw(d) {
+        const { ctx, s, m, c, fs } = d, a = Object.assign(pv(d), { c });
+        const at = (x) => [volume(x, s.ratio) * 1e6, bar(m.p[x % 720 === 0 && x ? 720 : x])];
+        ctx.beginPath();
+        for (let x = 180; x <= 540; x += 2) ctx[x === 180 ? "moveTo" : "lineTo"](a.x(at(x)[0]), a.y(at(x)[1]));
+        ctx.fillStyle = c.alpha("power", 0.12);
+        ctx.fill();
+        strokes(a, m, s, at);
+        a.dot(m.volume * 1e6, bar(m.now), { color: c[strokeAt(s.crank)[0]] });
+        ctx.fillStyle = c.mute;
+        ctx.textAlign = "right";
+        ctx.fillText("the shaded area is the work", a.r, a.t + fs * 0.6);
+      },
+      point(d) {
+        const { s, m } = d, q = pv.at(d);
+        let best = 0, far = Infinity;
+        for (let x = 0; x < 720; x += 2) {
+          const e = ((volume(x, s.ratio) * 1e6 - q.x) / 620) ** 2 + ((bar(m.p[x]) - q.y) / 110) ** 2;
+          if (e < far) [best, far] = [x, e];
+        }
+        return { crank: best };
+      },
+    },
+    trace: {
+      label: "Pressure through the cycle",
+      draw(d) {
+        const { s, m, c } = d, a = Object.assign(pa(d), { c });
+        a.guide({ x: m.spark, color: c.spark, text: "spark" });
+        strokes(a, m, s, (x) => [x, bar(m.p[x])]);
+        a.dot(s.crank, bar(m.now), { color: c[strokeAt(s.crank)[0]] });
+      },
+      point: (d) => ({ crank: pa.at(d).x }),
+    },
+    timing: {
+      label: "Torque for every spark timing",
+      describe: (s, m) => `${m.torque.toFixed(0)} newton metres with the spark ${advanceText(s.advance)}`,
+      draw(d) {
+        const { s, m, c } = d, a = tq(d);
+        a.line(sweep(s.ratio, s.throttle), { color: c.spark, width: 2.5 });
+        a.dot(s.advance, m.torque, { color: c.spark });
+      },
+      point: (d) => ({ advance: tq.at(d).x }),
+    },
+  },
+  readouts: {
+    stroke: { label: "Stroke", value: (s) => strokeAt(s.crank)[1] },
+    pressure: { label: "Pressure now", value: (s, m) => `${bar(m.now).toFixed(bar(m.now) < 10 ? 1 : 0)} bar` },
+    peak: { label: "Highest pressure", value: (s, m) => `${bar(m.peak).toFixed(0)} bar, ${m.peakAt - 360}° after the top`, color: "power" },
+    torque: { label: "Torque", value: (s, m) => `${m.torque.toFixed(0)} N·m`, color: "spark" },
+    efficiency: { label: "Fuel turned into work", value: (s, m) => `${Math.round(m.efficiency * 100)}%` },
+  },
+  panel: {
+    views: ["engine", "loop", "trace", "timing"],
+    controls: ["crank", "advance", "ratio", "throttle"],
+    readouts: ["stroke", "pressure", "peak", "torque", "efficiency"],
+    presets: [{ label: "Best torque", set: {} }, { label: "Spark too late", set: { advance: -5 } }, { label: "Spark too early", set: { advance: 55 } }, { label: "Cruising", set: { throttle: 0.4, advance: 26 } }],
+    play: "crank",
+  },
+  assumptions: [
+    "One 500 cm³ cylinder. The gas is one uniform zone of ideal gas that burns over 50° of crank, whatever the speed.",
+    "Heat lost to the walls is a flat 15% of the fuel. Friction isn’t counted, so a real engine delivers less.",
+    "Knock isn’t modelled. A real engine at high compression would knock before it reached the best spark timing.",
+    "The crank turns at about 13 rpm here. A real one runs a hundred times faster.",
+  ],
+});
+</script>
+</body>
+</html>
